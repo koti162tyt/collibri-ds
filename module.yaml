@@ -1,0 +1,24 @@
+# Манифест модуля collibri-ds (Collibri).
+
+name: "Discord Transport"
+description: "Транспорт Discord: бот и вебхуки, приём событий и отправка сообщений через шину Collibri."
+
+entry: bot.py
+
+web: true
+web_path: ds
+
+env:
+  DISCORD_TOKEN_MAIN:
+    required: true
+    secret: true
+    description: "токен Discord-бота"
+  DISCORD_WEBHOOK_NAME:
+    default: "collibri-bridge"
+    description: "имя вебхука, которым шлются сообщения от имени участников"
+  DISCORD_INCLUDE_BOTS:
+    default: "false"
+    description: "пересылать события от других ботов (true/false)"
+  DISCORD_INCLUDE_WEBHOOKS:
+    default: "false"
+    description: "пересылать события от вебхуков (true/false)"
