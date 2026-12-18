@@ -244,3 +244,18 @@ class Link:
     def summary(self) -> dict:
         """Сводка шины: события и неймспейсы состояния."""
         return self._json("GET", "/link/summary")
+
+    # ---------- 5. транспорты ----------
+
+    def telegram(self, module_key: str = "collibri-tg"):
+        """Клиент Telegram-транспорта.
+
+        Требует, чтобы рядом с этим файлом лежал transport_client.py.
+        """
+        from transport_client import TelegramClient
+        return TelegramClient(self, module_key)
+
+    def discord(self, module_key: str = "collibri-ds"):
+        """Клиент Discord-транспорта (нужен transport_client.py рядом)."""
+        from transport_client import DiscordClient
+        return DiscordClient(self, module_key)

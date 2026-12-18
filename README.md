@@ -3,6 +3,11 @@
 Модуль-транспорт: держит одного Discord-бота и умеет слать сообщения
 вебхуком от имени участника. Логики моста, привязок и кармы здесь нет.
 
+Устроен по скелету `example-module`: `bot.py` — точка входа (сигналы, коды
+выхода, `--once`), `worker.py` — клиент discord.py и операции, `web.py` —
+HTTP-API. Курсор событий шины хранится в `data/state.json` и переживает
+перезапуск.
+
 ## Что умеет
 
 - **Приём:** события Discord → шина, топик `discord.update`
@@ -64,3 +69,29 @@ modules:
 
 Ядро клонирует репозиторий, поставит `discord.py` изолированно и запустит
 `bot.py`. Токен берётся из окружения панели.
+
+Автономно (для отладки):
+
+```bash
+set DISCORD_TOKEN_MAIN=...
+python bot.py
+python bot.py --once     # одна итерация и штатный выход с кодом 0
+```
+
+Без `DISCORD_TOKEN_MAIN` модуль завершается с кодом 1 и сообщает, какой
+переменной нет.
+
+## Хелпер для соседних модулей
+
+В репозитории лежит `transport_client.py` (только стандартная библиотека).
+Скопируй его рядом с `link.py`:
+
+```python
+from link import Link
+from transport_client import DiscordClient
+
+ds = DiscordClient(Link())
+ds.send(456, "Привет")
+ds.send_webhook(456, "Привет", username="Имя", avatar_url="...")
+updates = ds.watch_updates(since=cursor)
+```

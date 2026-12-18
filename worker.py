@@ -1,5 +1,5 @@
 """
-Дискорд-транспорт для Collibri: бот и вебхуки.
+Логика DISCORD-транспорта для Collibri, отделённая от запуска.
 
 Модуль только перевозит данные:
   * получает события Discord (сообщения, правки, удаления) и публикует их
@@ -33,10 +33,53 @@ DEFAULT_WEBHOOK_NAME = "collibri-bridge"
 DEFAULT_FILES_TTL = 300  # секунд
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
+STATE_FILE = DATA_DIR / "state.json"
 
 
 def log(message: str) -> None:
     print(f"[collibri-ds] {message}", flush=True)
+
+
+class StateStore:
+    """Состояние модуля в data/state.json (курсор событий шины).
+
+    Файл переживает перезапуск модуля и пишется атомарно (через временный
+    файл и replace), чтобы сбой записи не портил данные.
+    """
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or STATE_FILE
+        self._lock = threading.Lock()
+        self._data: dict = self._load()
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(self._data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(self.path)
+        except OSError as e:
+            log(f"не удалось сохранить состояние: {e}")
+
+    def get(self, key: str, default=None):
+        with self._lock:
+            return self._data.get(key, default)
+
+    def set(self, key: str, value, *, save: bool = True) -> None:
+        with self._lock:
+            self._data[key] = value
+            if save:
+                self._write()
 
 
 class DiscordTransportError(RuntimeError):
@@ -455,6 +498,41 @@ class DiscordTransport:
         except DiscordTransportError as e:
             self._bump("send_errors", str(e))
             raise
+
+    # ---------- справочник ----------
+
+    async def _guilds(self) -> list[dict]:
+        return [
+            {
+                "id": guild.id,
+                "name": guild.name,
+                "member_count": guild.member_count,
+            }
+            for guild in self.client.guilds
+        ]
+
+    async def _channels(self, guild_id: int) -> list[dict]:
+        guild = self.client.get_guild(guild_id)
+        if guild is None:
+            raise DiscordTransportError(f"гильдия {guild_id} не найдена")
+
+        return [
+            {
+                "id": channel.id,
+                "name": getattr(channel, "name", None),
+                "type": str(channel.type),
+                "category": channel.category.name if channel.category else None,
+            }
+            for channel in guild.channels
+        ]
+
+    def guilds(self) -> list[dict]:
+        """Список серверов, где состоит бот."""
+        return self.call(self._guilds())
+
+    def channels(self, guild_id: int) -> list[dict]:
+        """Список каналов сервера."""
+        return self.call(self._channels(guild_id))
 
 
 def load_transport(publish, environ: dict[str, str] | None = None) -> DiscordTransport:
