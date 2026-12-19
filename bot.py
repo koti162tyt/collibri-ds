@@ -40,8 +40,21 @@ from worker import (  # noqa: E402
 EXIT_OK = 0
 EXIT_FAILED = 1
 
-# Интервал опроса шины на команды discord.send.
+# Интервал опроса шины на команды discord.send и команды-регистрации.
 EVENTS_INTERVAL = 1.5
+
+COMMAND_TOPICS = (
+    "discord.send",
+    "discord.command.register",
+    "discord.command.remove",
+    "discord.command.sync",
+)
+
+TOPIC_SUFFIX = {
+    "interaction": "discord.interaction",
+    "modal_submit": "discord.modal_submit",
+    "autocomplete": "discord.autocomplete",
+}
 
 
 def log(message: str) -> None:
@@ -53,7 +66,7 @@ def log(message: str) -> None:
 # ============================================================
 
 class Bus:
-    """Публикация событий и приём команд discord.send из шины."""
+    """Публикация событий и приём команд из шины."""
 
     def __init__(self, transport, state: StateStore) -> None:
         self.transport = transport
@@ -75,17 +88,19 @@ class Bus:
         else:
             log("шина недоступна: модуль запущен автономно")
 
-    def publish_update(self, payload: dict) -> None:
+    def publish_update(self, payload: dict, suffix: str | None = None) -> None:
+        """Публикует событие. suffix: None → discord.update, иначе свой топик."""
         if not self.available:
             return
-        self._link.publish("discord.update", payload)
+        topic = TOPIC_SUFFIX.get(suffix, "discord.update") if suffix else "discord.update"
+        self._link.publish(topic, payload)
 
     def poll_commands(self) -> None:
         if not self.available:
             return
 
         try:
-            result = self._link.events(since=self._cursor, topics=["discord.send"])
+            result = self._link.events(since=self._cursor, topics=list(COMMAND_TOPICS))
         except Exception as e:  # noqa: BLE001
             log(f"ошибка чтения событий: {e}")
             return
@@ -100,11 +115,19 @@ class Bus:
         cursor = int(result.get("cursor", self._cursor))
 
         for event in events:
+            topic = event.get("topic") or ""
             payload = event.get("payload") or {}
             try:
-                self._execute(payload)
+                if topic == "discord.command.register":
+                    self._register_commands(payload)
+                elif topic == "discord.command.remove":
+                    self.transport.remove_command(payload)
+                elif topic == "discord.command.sync":
+                    self.transport.sync_commands(payload)
+                else:
+                    self._execute(payload)
             except Exception as e:  # noqa: BLE001
-                log(f"discord.send не выполнен: {e}")
+                log(f"событие {topic} не выполнено: {e}")
 
         # Курсор сохраняем после обработки пачки: при падении между
         # командами события не потеряются, а в худшем случае повторятся.
@@ -112,6 +135,17 @@ class Bus:
             with self._lock:
                 self._cursor = cursor
                 self.state.set("link_cursor", cursor)
+
+    def _register_commands(self, payload: dict) -> None:
+        # Событие может нести одну команду (command) или пачку (commands).
+        if "commands" not in payload and "command" in payload:
+            payload = {
+                "commands": [payload["command"]],
+                "guild_id": payload.get("guild_id"),
+                "replace": payload.get("replace", False),
+                "sync": payload.get("sync", True),
+            }
+        self.transport.register_commands(payload)
 
     def _execute(self, payload: dict) -> None:
         channel_id = payload.get("channel_id")
@@ -123,7 +157,10 @@ class Bus:
 
         try:
             if action == "edit":
-                self.transport.edit(channel_id, payload["message_id"], payload.get("content") or "")
+                self.transport.edit(
+                    channel_id, payload["message_id"],
+                    payload.get("content"), body=payload,
+                )
             elif action == "delete":
                 self.transport.delete(channel_id, payload["message_id"])
             elif action == "webhook":
@@ -133,12 +170,14 @@ class Bus:
                     username=payload.get("username"),
                     avatar_url=payload.get("avatar_url"),
                     files=payload.get("files"),
+                    body=payload,
                 )
             else:
                 self.transport.send(
                     channel_id,
                     payload.get("content"),
                     reply_to=payload.get("reply_to"),
+                    body=payload,
                 )
         except DiscordTransportError as e:
             log(f"действие {action} не удалось: {e}")
@@ -165,12 +204,13 @@ def main() -> int:
 
     bus = None
 
-    def publish_update(payload: dict) -> None:
+    def publish_update(payload: dict, suffix: str | None = None) -> None:
         if bus is not None:
-            bus.publish_update(payload)
+            bus.publish_update(payload, suffix)
 
     try:
-        transport = load_transport(publish_update)
+        transport = load_transport(publish_update, interaction_publish=publish_update,
+                                   environ=dict(os.environ))
     except RuntimeError as e:
         log(f"не запускаюсь: {e}")
         return EXIT_FAILED
