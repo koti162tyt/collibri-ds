@@ -22,3 +22,10 @@ env:
   DISCORD_INCLUDE_WEBHOOKS:
     default: "false"
     description: "пересылать события от вебхуков (true/false)"
+
+# Проверки модуля для CI ядра Collibri. Офлайн: без токенов и без сети.
+checks:
+  - name: compile
+    run: python -m py_compile bot.py worker.py web.py link.py transport_client.py commands.py components.py interactions.py normalize.py
+  - name: transport
+    run: python ci_check.py
