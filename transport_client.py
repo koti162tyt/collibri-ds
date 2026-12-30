@@ -124,9 +124,19 @@ class TelegramClient(_BaseClient):
     def remove_bot(self, name: str) -> bool:
         return bool(self._call(f"/bots/{name}", "DELETE").get("ok"))
 
-    def watch_updates(self, since: int = 0, limit: int = 100) -> dict:
-        """Забрать события telegram.update по курсору."""
-        return self.link.events(since=since, topics=["telegram.update"], limit=limit)
+    def watch_updates(self, since: int = 0, limit: int = 100, *, bot: str | None = None) -> dict:
+        """Забрать события telegram.update по курсору.
+
+        Без bot — общий поток всех ботов (topic telegram.update).
+        С bot — только этот бот (topic telegram.update.<bot>), имя
+        нормализуется так же, как имена ботов.
+        """
+        topic = "telegram.update"
+        if bot is not None:
+            name = str(bot).strip().lower().replace("-", "_").replace(" ", "_")
+            if name:
+                topic = f"telegram.update.{name}"
+        return self.link.events(since=since, topics=[topic], limit=limit)
 
 
 class DiscordClient(_BaseClient):
