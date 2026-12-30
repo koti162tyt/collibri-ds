@@ -522,19 +522,126 @@ class DiscordTransport:
 
         return await webhook.send(**kwargs)
 
-    async def _edit_bot(self, channel_id: int, message_id: int, content: str,
-                        body: dict | None = None):
+    # ---------- сообщения вебхука ----------
+
+    async def _find_webhook(self, channel, webhook_id: int | None = None):
+        """Находит вебхук канала по id или по имени из настроек."""
+        try:
+            webhooks = await channel.webhooks()
+        except discord.Forbidden as e:
+            raise DiscordTransportError(
+                f"нет права видеть вебхуки канала {getattr(channel, 'id', '?')}: {e}"
+            ) from e
+        if webhook_id is not None:
+            for webhook in webhooks:
+                if webhook.id == int(webhook_id):
+                    return webhook
+            try:
+                return await self.client.fetch_webhook(int(webhook_id))
+            except discord.NotFound:
+                pass
+            except discord.Forbidden as e:
+                raise DiscordTransportError(f"нет доступа к вебхуку {webhook_id}: {e}") from e
+        webhook = next((w for w in webhooks if w.name == self.webhook_name), None)
+        if webhook is None:
+            raise DiscordTransportError(
+                f"вебхук {self.webhook_name!r} не найден в канале {getattr(channel, 'id', '?')}"
+            )
+        return webhook
+
+    async def _edit_webhook(self, channel_id: int, message_id: int, content: str | None,
+                            body: dict | None = None, webhook_id: int | None = None):
         channel = await self._channel(channel_id)
-        message = await channel.fetch_message(message_id)
+        webhook = await self._find_webhook(channel, webhook_id)
         kwargs = message_kwargs(body or {}, edit=True)
         if "content" not in kwargs and content is not None:
             kwargs["content"] = content
-        return await message.edit(**kwargs)
+        try:
+            return await webhook.edit_message(message_id, **kwargs)
+        except discord.NotFound as e:
+            raise DiscordTransportError(
+                f"сообщение {message_id} не найдено у вебхука {webhook.id}"
+            ) from e
+        except discord.Forbidden as e:
+            raise DiscordTransportError(
+                f"нет права править сообщение {message_id} вебхуком {webhook.id}: {e}"
+            ) from e
 
-    async def _delete_bot(self, channel_id: int, message_id: int):
+    async def _delete_webhook(self, channel_id: int, message_id: int,
+                              webhook_id: int | None = None):
         channel = await self._channel(channel_id)
-        message = await channel.fetch_message(message_id)
-        await message.delete()
+        webhook = await self._find_webhook(channel, webhook_id)
+        try:
+            await webhook.delete_message(message_id)
+        except discord.NotFound as e:
+            raise DiscordTransportError(
+                f"сообщение {message_id} не найдено у вебхука {webhook.id}"
+            ) from e
+        except discord.Forbidden as e:
+            raise DiscordTransportError(
+                f"нет права удалить сообщение {message_id} вебхуком {webhook.id}: {e}"
+            ) from e
+
+    async def _edit_message(self, channel_id: int, message_id: int, content: str | None,
+                            body: dict | None = None):
+        """Правит сообщение: бота, если оно его, иначе (или по флагу webhook) — вебхука."""
+        body = body or {}
+        webhook_id = body.get("webhook_id")
+        if body.get("webhook"):
+            return await self._edit_webhook(channel_id, message_id, content, body, webhook_id)
+
+        channel = await self._channel(channel_id)
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            # Сообщения бота нет — возможно, это сообщение вебхука.
+            return await self._edit_webhook(channel_id, message_id, content, body, webhook_id)
+        except discord.Forbidden as e:
+            raise DiscordTransportError(
+                f"нет доступа к сообщению {message_id} в канале {channel_id}: {e}"
+            ) from e
+
+        if getattr(message, "webhook_id", None):
+            return await self._edit_webhook(channel_id, message_id, content, body, webhook_id)
+
+        kwargs = message_kwargs(body, edit=True)
+        if "content" not in kwargs and content is not None:
+            kwargs["content"] = content
+        try:
+            return await message.edit(**kwargs)
+        except discord.Forbidden:
+            # Бот не владелец сообщения: возможно, оно от вебхука.
+            return await self._edit_webhook(channel_id, message_id, content, body, webhook_id)
+        except discord.NotFound as e:
+            raise DiscordTransportError(f"сообщение {message_id} не найдено") from e
+
+    async def _delete_message(self, channel_id: int, message_id: int,
+                              body: dict | None = None):
+        """Удаляет сообщение бота или вебхука."""
+        body = body or {}
+        webhook_id = body.get("webhook_id")
+        if body.get("webhook"):
+            return await self._delete_webhook(channel_id, message_id, webhook_id)
+
+        channel = await self._channel(channel_id)
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            return await self._delete_webhook(channel_id, message_id, webhook_id)
+        except discord.Forbidden as e:
+            raise DiscordTransportError(
+                f"нет доступа к сообщению {message_id} в канале {channel_id}: {e}"
+            ) from e
+
+        if getattr(message, "webhook_id", None):
+            return await self._delete_webhook(channel_id, message_id, webhook_id)
+
+        try:
+            await message.delete()
+        except discord.Forbidden:
+            return await self._delete_webhook(channel_id, message_id, webhook_id)
+        except discord.NotFound as e:
+            raise DiscordTransportError(f"сообщение {message_id} не найдено") from e
 
     # ---------- публичные синхронные обёртки ----------
 
@@ -563,17 +670,18 @@ class DiscordTransport:
 
     def edit(self, channel_id: int, message_id: int, content: str | None,
              body: dict | None = None) -> dict:
+        body = body or {}
         try:
-            message = self.call(self._edit_bot(channel_id, message_id, content, body))
+            message = self.call(self._edit_message(channel_id, message_id, content, body))
             self._bump("send_ok")
-            return {"ok": True, "message_id": message.id}
+            return {"ok": True, "message_id": getattr(message, "id", message_id)}
         except DiscordTransportError as e:
             self._bump("send_errors", str(e))
             raise
 
-    def delete(self, channel_id: int, message_id: int) -> dict:
+    def delete(self, channel_id: int, message_id: int, body: dict | None = None) -> dict:
         try:
-            self.call(self._delete_bot(channel_id, message_id))
+            self.call(self._delete_message(channel_id, message_id, body or {}))
             self._bump("send_ok")
             return {"ok": True}
         except DiscordTransportError as e:

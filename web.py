@@ -149,7 +149,14 @@ class WebServer:
                 try:
                     result = func(*args, **kwargs)
                 except Exception as e:  # noqa: BLE001
-                    return self._send_json(400, {"error": str(e)})
+                    message = str(e)
+                    low = message.lower()
+                    status = 400
+                    if "нет доступа" in low or "forbidden" in low or "нет права" in low:
+                        status = 403
+                    elif "не найден" in low or "not found" in low or "не найдено" in low:
+                        status = 404
+                    return self._send_json(status, {"error": message})
                 if isinstance(result, dict):
                     return self._send_json(200, result)
                 return self._send_json(200, {"ok": True, "result": result})
@@ -307,7 +314,7 @@ class WebServer:
                     if body.get("channel_id") is None or body.get("message_id") is None:
                         return self._send_json(400, {"error": "нужны channel_id и message_id"})
                     return self._call(lambda: api.transport.delete(
-                        int(body["channel_id"]), int(body["message_id"]),
+                        int(body["channel_id"]), int(body["message_id"]), body=body,
                     ))
 
                 # ----- каналы -----

@@ -186,6 +186,36 @@ POST /delete        {"channel_id": 456, "message_id": 900}
 
 Те же действия — событием `discord.send` из шины.
 
+### Правка и удаление сообщений вебхука
+
+`/edit` и `/delete` работают и для сообщений бота, и для сообщений вебхука
+(вебхук с именем `DISCORD_WEBHOOK_NAME`). Автоопределение:
+
+1. если `webhook: true` — сразу вебхук;
+2. иначе ищется сообщение бота; если его нет (`fetch_message` → 404), оно
+   правится/удаляется как сообщение вебхука;
+3. если сообщение найдено, но `message.webhook_id` не пуст — тоже через вебхук;
+4. если бот не владелец сообщения (`Forbidden`) — тоже через вебхук.
+
+Необязательные поля: `webhook: true` (форсировать вебхук) и `webhook_id`
+(конкретный вебхук канала; по умолчанию — по имени `DISCORD_WEBHOOK_NAME`).
+Ответы: `/edit` → `{"ok": true, "message_id": ...}`; `/delete` → `{"ok": true}`.
+Ошибки: 404 — сообщение/вебхук не найдены; 403 — нет прав.
+
+Что поддерживает discord.py для `webhook.edit_message`:
+
+- `content` — новый текст;
+- `embeds` / `embed` — вложения;
+- `files` / `attachments` — новые файлы (в JSON — `files`, путь/base64/URL) и
+  список оставляемых вложений; `attachments: []` убирает все вложения;
+- `components` / `view` — интерактивные компоненты (только для вебхуков,
+  управляемых ботом: view должен быть привязан к вебхуку);
+- `username`, `avatar_url` — при `edit_message` недоступны (меняются только
+  при отправке).
+
+Для `webhook.delete_message(message_id)` — только `message_id` (и `thread`
+при удалении сообщения в ветке).
+
 ## Переменные окружения
 
 | Переменная | Обязательна | Назначение |
@@ -230,6 +260,9 @@ from transport_client import DiscordClient
 ds = DiscordClient(Link())
 ds.send(456, "Привет")
 ds.send_webhook(456, "Привет", username="Имя", avatar_url="...")
+ds.edit(456, 900, "новый текст")                 # бот или вебхук — автоопределение
+ds.edit(456, 900, "новый текст", webhook=True)   # сразу через вебхук
+ds.delete(456, 900, webhook=True)
 ds.interaction_respond(interaction_id, content="Ответ", ephemeral=True)
 ds.interaction_defer(interaction_id, ephemeral=True)
 ds.register_commands([{"name": "test", "description": "d"}], guild_id=123)

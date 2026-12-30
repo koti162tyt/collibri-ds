@@ -86,7 +86,7 @@ class FakeTransport:
         self.sent.append(("edit", channel_id, message_id, content))
         return {"ok": True}
 
-    def delete(self, channel_id, message_id):
+    def delete(self, channel_id, message_id, body=None):
         self.sent.append(("delete", channel_id, message_id))
         return {"ok": True}
 
@@ -567,7 +567,10 @@ def test_client() -> None:
     check("клиент: send", ds.send(1, "hi")["ok"] is True)
     check("клиент: send_webhook", ds.send_webhook(1, "hi", username="u")["ok"] is True)
     check("клиент: edit", ds.edit(1, 2, "c")["ok"] is True)
+    check("клиент: edit с webhook: true", ds.edit(1, 2, "c", webhook=True)["ok"] is True)
+    check("клиент: edit с webhook_id", ds.edit(1, 2, "c", webhook_id=500)["ok"] is True)
     check("клиент: delete", ds.delete(1, 2)["ok"] is True)
+    check("клиент: delete с webhook: true", ds.delete(1, 2, webhook=True)["ok"] is True)
     check("клиент: fetch_message", ds.fetch_message(1, 2)["message_id"] == 2)
     check("клиент: guilds", ds.guilds() == [{"id": 1}])
     check("клиент: channels", ds.channels(1) == [{"id": 2}])
@@ -606,6 +609,216 @@ def test_client() -> None:
         check("клиент: ошибка поднимается", False)
     except tc.TransportError as e:
         check("клиент: ошибка поднимается", "bad" in str(e), str(e))
+
+
+def test_webhook_edit_delete() -> None:
+    """Правка/удаление сообщений бота и вебхука, ошибки 404/403."""
+    import asyncio
+
+    import discord
+
+    import worker as wmod
+
+    tmp = Path(tempfile.mkdtemp(prefix="ds-ci-"))
+    tr = wmod.DiscordTransport("x", lambda p: None, webhook_name="collibri-bridge")
+    tr.state = wmod.StateStore(tmp / "state.json") if hasattr(tr, "state") else None
+
+    def http_error(cls, status: int):
+        response = SimpleNamespace(status=status, reason="err")
+        return cls(response, "err")
+
+    class FakeWebhook:
+        def __init__(self, hook_id: int = 500, name: str = "collibri-bridge") -> None:
+            self.id = hook_id
+            self.name = name
+            self.calls: list[tuple] = []
+            self.error = None
+
+        async def edit_message(self, message_id, **kwargs):
+            self.calls.append(("edit", message_id, kwargs))
+            if self.error:
+                raise self.error
+            return SimpleNamespace(id=message_id)
+
+        async def delete_message(self, message_id):
+            self.calls.append(("delete", message_id))
+            if self.error:
+                raise self.error
+
+    class FakeMessage:
+        def __init__(self, message_id: int, webhook_id: int | None) -> None:
+            self.id = message_id
+            self.webhook_id = webhook_id
+            self.edited = []
+
+        async def edit(self, **kwargs):
+            self.edited.append(kwargs)
+            return SimpleNamespace(id=self.id)
+
+        async def delete(self):
+            self.deleted = True
+
+    class FakeChannel:
+        def __init__(self) -> None:
+            self.id = 456
+            self.hooks = [FakeWebhook()]
+            self.messages: dict[int, FakeMessage] = {}
+            self.fetch_error = None
+
+        async def webhooks(self):
+            return self.hooks
+
+        async def fetch_message(self, message_id):
+            if self.fetch_error:
+                raise self.fetch_error
+            message = self.messages.get(message_id)
+            if message is None:
+                raise http_error(discord.NotFound, 404)
+            return message
+
+    channel = FakeChannel()
+    tr._channel = lambda channel_id: _async_value(channel)
+
+    async def edit(message_id, content, body=None):
+        return await tr._edit_message(456, message_id, content, body or {})
+
+    async def delete(message_id, body=None):
+        return await tr._delete_message(456, message_id, body or {})
+
+    # сообщение бота: обычная правка и удаление
+    bot_message = FakeMessage(10, None)
+    channel.messages[10] = bot_message
+    asyncio.run(edit(10, "новый"))
+    check("вебхук-правка: сообщение бота правится через message.edit",
+          bot_message.edited and bot_message.edited[0].get("content") == "новый",
+          str(bot_message.edited))
+    asyncio.run(delete(10))
+    check("вебхук-удаление: сообщение бота удаляется через message.delete",
+          getattr(bot_message, "deleted", False) is True)
+
+    # сообщение вебхука: fetch_message нашёл его, но webhook_id выставлен
+    hook_message = FakeMessage(11, webhook_id=500)
+    channel.messages[11] = hook_message
+    hook = channel.hooks[0]
+    asyncio.run(edit(11, "через вебхук"))
+    check("вебхук-правка: сообщение вебхука правится через webhook.edit_message",
+          any(c[0] == "edit" and c[1] == 11 for c in hook.calls), str(hook.calls))
+    asyncio.run(delete(11))
+    check("вебхук-удаление: сообщение вебхука удаляется через webhook.delete_message",
+          ("delete", 11) in hook.calls, str(hook.calls))
+
+    # сообщения бота нет — автоопределение уходит в вебхук
+    channel.messages.pop(12, None)
+    asyncio.run(edit(12, "сообщение вебхука"))
+    check("вебхук-правка: нет сообщения бота — правим как вебхук",
+          any(c[0] == "edit" and c[1] == 12 for c in hook.calls), str(hook.calls))
+
+    # явный флаг webhook: true — сразу вебхук, даже если сообщение бота есть
+    bot_message2 = FakeMessage(13, None)
+    channel.messages[13] = bot_message2
+    before = len(hook.calls)
+    asyncio.run(edit(13, "явно", {"webhook": True}))
+    check("вебхук-правка: флаг webhook: true идёт в вебхук",
+          len(hook.calls) == before + 1 and not bot_message2.edited, str(hook.calls))
+
+    # ошибки: 404 — сообщение не найдено у вебхука, 403 — нет прав
+    hook.error = http_error(discord.NotFound, 404)
+    try:
+        asyncio.run(edit(14, "x"))
+        check("вебхук-правка: NotFound → ошибка", False)
+    except wmod.DiscordTransportError as e:
+        check("вебхук-правка: NotFound → ошибка", "не найдено" in str(e), str(e))
+
+    hook.error = http_error(discord.Forbidden, 403)
+    try:
+        asyncio.run(delete(14))
+        check("вебхук-удаление: Forbidden → ошибка", False)
+    except wmod.DiscordTransportError as e:
+        check("вебхук-удаление: Forbidden → ошибка", "нет права" in str(e), str(e))
+
+    # вебхука с именем нет в канале — понятная ошибка
+    channel.hooks = []
+    hook.error = None
+    try:
+        asyncio.run(edit(14, "x"))
+        check("вебхук не найден — ошибка", False)
+    except wmod.DiscordTransportError as e:
+        check("вебхук не найден — ошибка", "не найден" in str(e), str(e))
+
+    # HTTP: /edit и /delete передают флаг webhook и возвращают правильные коды
+    from web import WebServer, web_config
+
+    class HandleTransport:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+            self.error = None
+            self.after: list[tuple] = []
+
+        def edit(self, channel_id, message_id, content=None, body=None):
+            self.calls.append(("edit", channel_id, message_id, body))
+            if self.error:
+                raise self.error
+            return {"ok": True, "message_id": message_id}
+
+        def delete(self, channel_id, message_id, body=None):
+            self.calls.append(("delete", channel_id, message_id, body))
+            if self.error:
+                raise self.error
+            return {"ok": True}
+
+        def snapshot(self):
+            return {}
+
+    class HandleBus:
+        transport = HandleTransport()
+
+    os.environ["PANEL_MODULE_PORT"] = "18098"
+    os.environ["PANEL_MODULE_HOST"] = "127.0.0.1"
+    srv = WebServer(web_config(), HandleBus())
+    if not srv.start():
+        check("web онбординг: сервер поднялся", False)
+        return
+    time.sleep(0.15)
+
+    def post(path, body):
+        req = urllib.request.Request(
+            "http://127.0.0.1:18098" + path,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return json.loads(r.read().decode())
+
+    def status(path, body):
+        try:
+            post(path, body)
+            return 200
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    try:
+        check("web: /edit webhook: true",
+              post("/edit", {"channel_id": 1, "message_id": 2, "content": "x", "webhook": True})["ok"] is True
+              and HandleBus.transport.calls[-1][3].get("webhook") is True,
+              str(HandleBus.transport.calls))
+        check("web: /delete webhook: true",
+              post("/delete", {"channel_id": 1, "message_id": 2, "webhook": True})["ok"] is True
+              and HandleBus.transport.calls[-1][3].get("webhook") is True,
+              str(HandleBus.transport.calls))
+        HandleBus.transport.error = wmod.DiscordTransportError("сообщение 2 не найдено у вебхука")
+        check("web: 404 при NotFound", status("/edit", {"channel_id": 1, "message_id": 2}) == 404)
+        HandleBus.transport.error = wmod.DiscordTransportError("нет права править сообщение 2 вебхуком")
+        check("web: 403 при Forbidden", status("/delete", {"channel_id": 1, "message_id": 2}) == 403)
+    finally:
+        srv.stop()
+
+
+def _async_value(value):
+    """Корутина, возвращающая значение (заглушка для async _channel)."""
+    async def coro():
+        return value
+    return coro()
 
 
 def test_once() -> None:
@@ -664,6 +877,7 @@ if __name__ == "__main__":
     test_interactions()
     test_normalize()
     test_client()
+    test_webhook_edit_delete()
     test_once()
 
     print()
