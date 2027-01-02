@@ -269,3 +269,15 @@ ds.register_commands([{"name": "test", "description": "d"}], guild_id=123)
 updates = ds.watch_updates(since=cursor)
 interactions = ds.watch_interactions(since=cursor)
 ```
+
+## История
+
+Краткие записи о выполненных заданиях (файлы, коммиты, как проверить, ограничения).
+
+- **2026-12-15 — транспорт Discord.** Один бот, вебхуки, события сообщений, HTTP-API. Файлы: `bot.py`, `worker.py`, `web.py`, `link.py`. Коммит `445646e`. Проверка: `python ci_check.py`.
+- **2026-12-18 — скелет example-module и CI.** `bot.py`/`worker.py`/`web.py`, курсор шины в `data/state.json`, `--once`, хелпер `transport_client.py`, workflow. Коммит `deaba83`. Проверка: `python -m py_compile ...` + `python ci_check.py`.
+- **2026-12-19 — интеракции, команды, компоненты, события.** События участников/войса/каналов/реакций; `discord.interaction` + TTL-хранилище; ответы на интеракции; компоненты (View, Components V2, Modal); регистрация слэш-команд; справочник и действия Discord. Файлы: `worker.py`, `web.py`, `components.py`, `commands.py`, `interactions.py`, `normalize.py`, `transport_client.py`. Коммит `515d9eb`.
+- **2026-12-27 — CI ядра.** В `module.yaml` добавлены `checks` (compile, transport). Коммит `6c4d73b`.
+- **2026-12-30 — синхронизация хелпера.** `transport_client.py` приведён к общей версии с `collibri-tg` (`watch_updates(..., bot=...)`). Коммит `af74ca0`.
+- **2026-12-30 — правка и удаление сообщений вебхука.** `POST /edit` и `POST /delete` работают для сообщений бота и вебхука (автоопределение или `webhook: true`, `webhook_id`); HTTP-коды 404/403. Файлы: `worker.py`, `web.py`, `transport_client.py`, `ci_check.py`, `README.md`. Коммит `5e7db54`. Проверка: `python ci_check.py`. Ограничение: сообщения чужого вебхука правятся только этим вебхуком; `webhook.edit_message` не меняет `username`/`avatar_url`.
+- **2027-01-02 — раздел «История».** Добавлены записи о заданиях и правило: значения токенов и секретов в README не записываются, только имена переменных. Проверка: сверить даты и коммиты с `git log`.
